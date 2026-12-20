@@ -347,9 +347,11 @@ function generateLessonForSelection(skillPair, topic, variantNum) {
     title: `${topic} — 10 Từ vựng & Ngữ pháp (2 bài × 10 câu) (Lượt #${variantNum})`,
     part1: {
       words,
-      quiz: words.map((w, idx) =>
-        rotateOptions({
-          q: `Chọn từ phù hợp nhất cho nghĩa "${w.meaning}" (${w.ipa}): "${w.example.replace(w.word.split(' ')[0], '____')}"`,
+      quiz: words.map((w, idx) => {
+        const maskedSentence = maskVocabInContext(w.example, w.word);
+        return rotateOptions({
+          q: maskedSentence,
+          meaningHint: w.meaning,
           options: [
             w.word,
             words[(idx + 1) % words.length].word,
@@ -357,9 +359,9 @@ function generateLessonForSelection(skillPair, topic, variantNum) {
             words[(idx + 3) % words.length].word
           ],
           ans: 0,
-          exp: `"${w.word}" (${w.ipa}) nghĩa là ${w.meaning}.`
-        }, idx + variantNum)
-      )
+          exp: `"${w.word}" (${w.ipa}) — ${w.meaning}. Câu hoàn chỉnh: "${w.example}"`
+        }, idx + variantNum);
+      })
     },
     part2: buildTwoGrammarSets(topic, ctx, variantNum)
   };
@@ -727,6 +729,58 @@ function renderMultiPassagePart1(container, part1Data, mode) {
   });
 }
 
+function maskVocabInContext(example, word) {
+  if (!example || !word) return example || '';
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const BLANK = '________';
+  const variants = word.split('/').map(v => v.trim()).filter(Boolean);
+  let out = example;
+  let masked = false;
+
+  const tryReplace = (regex) => {
+    const next = out.replace(regex, BLANK);
+    if (next !== out) {
+      out = next;
+      masked = true;
+      return true;
+    }
+    return false;
+  };
+
+  for (const raw of variants) {
+    const parts = raw.split(/[\s-]+/).filter(Boolean);
+    if (!parts.length) continue;
+
+    // 1. Exact phrase (flexible space/hyphen, case-insensitive, common inflections)
+    const exactPat = parts.map(esc).join('[\\s-]+');
+    tryReplace(new RegExp('\\b' + exactPat + '(?:s|es|ed|ing|d|r|er|est)?\\b', 'gi'));
+
+    // 2. Multi-word phrase with inflected first word (e.g. "take notes" -> "took/taking notes")
+    if (!masked && parts.length > 1) {
+      const first = parts[0].toLowerCase();
+      const firstStem = first.length > 3 ? first.slice(0, -1) : first;
+      const restPat = parts.slice(1).map(esc).join('[\\s-]+');
+      tryReplace(new RegExp('\\b' + esc(firstStem) + '[a-z]*[\\s-]+' + restPat + '(?:s|es|ed|ing|d)?\\b', 'gi'));
+    }
+
+    // 3. Single word stem variations (y->ies/ied, e->ing/ed, f->ves, double consonant)
+    if (!masked && parts.length === 1 && raw.length >= 4) {
+      const low = raw.toLowerCase();
+      const stems = [low];
+      if (low.endsWith('y')) stems.push(low.slice(0, -1) + 'i');
+      if (low.endsWith('e')) stems.push(low.slice(0, -1));
+      if (low.endsWith('f')) stems.push(low.slice(0, -1) + 'v');
+      stems.push(low + low.slice(-1));
+      for (const s of stems) {
+        if (tryReplace(new RegExp('\\b' + esc(s) + '(?:s|es|ed|ing|d|er|est|ly|ment|tion|able|ive|al)?\\b', 'gi'))) {
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
 function renderVocabPart1(container, p1) {
   const wordsHtml = p1.words.map((w, idx) => `
     <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-1">
@@ -751,10 +805,16 @@ function renderVocabPart1(container, p1) {
           <span class="text-xs font-bold uppercase tracking-wider text-amber-600">Phần 1 • Từ vựng trọng tâm (10 mục)</span>
           <h3 class="text-base sm:text-lg font-bold text-slate-900 mt-1">Ghi nhớ 10 từ/cụm từ (bấm loa nghe phát âm) và làm bài tập</h3>
         </div>
-        <span class="text-xs font-semibold px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 self-start sm:self-auto">${p1.words.length} từ • ${p1.quiz.length} câu</span>
+        <div class="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button id="btn-toggle-vocab-list" type="button" class="text-xs font-semibold px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition">Ẩn bảng từ để tự kiểm tra</button>
+          <span class="text-xs font-semibold px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200">${p1.words.length} từ • ${p1.quiz.length} câu</span>
+        </div>
       </div>
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">${wordsHtml}</div>
-      <div id="p1-quiz-wrap" class="space-y-3.5"></div>
+      <div id="p1-vocab-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3">${wordsHtml}</div>
+      <div class="pt-1 border-t border-slate-100">
+        <p class="text-xs font-bold uppercase tracking-wider text-indigo-600 mb-3">Bài tập ngữ cảnh • Chọn từ phù hợp nhất điền vào chỗ trống</p>
+        <div id="p1-quiz-wrap" class="space-y-3.5"></div>
+      </div>
       <div id="p1-ai-feedback" class="hidden rounded-2xl p-4 bg-emerald-50 border border-emerald-200 text-sm text-emerald-900"></div>
       <div class="flex flex-wrap items-center justify-between gap-3 pt-2">
         <button id="btn-grade-p1" type="button" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold transition">Chấm điểm Từ vựng (${p1.quiz.length} câu)</button>
@@ -770,11 +830,31 @@ function renderVocabPart1(container, p1) {
     btn.addEventListener('click', () => speakText(btn.dataset.word, 0.95));
   });
 
+  const vocabGrid = document.getElementById('p1-vocab-grid');
+  const toggleVocabBtn = document.getElementById('btn-toggle-vocab-list');
+  if (vocabGrid && toggleVocabBtn) {
+    toggleVocabBtn.addEventListener('click', () => {
+      const isHidden = vocabGrid.classList.toggle('hidden');
+      toggleVocabBtn.textContent = isHidden ? 'Hiện lại bảng 10 từ' : 'Ẩn bảng từ để tự kiểm tra';
+    });
+  }
+
   const wrap = document.getElementById('p1-quiz-wrap');
   p1.quiz.forEach((item, qIdx) => {
     const box = document.createElement('div');
     box.className = 'p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2';
-    box.innerHTML = `<p class="font-semibold text-sm text-slate-900">Câu ${qIdx + 1}: ${escapeHtml(item.q)}</p>`;
+    const formattedSentence = escapeHtml(item.q).replace(
+      /________/g,
+      '<span class="inline-block min-w-[78px] border-b-2 border-indigo-500 bg-indigo-50/80 text-indigo-700 font-mono text-xs px-2 py-0.5 rounded mx-0.5 text-center align-baseline">______</span>'
+    );
+    const hintHtml = item.meaningHint
+      ? `<p class="text-xs text-slate-500 mt-1">Gợi ý nghĩa: <span class="font-medium text-slate-700">${escapeHtml(item.meaningHint)}</span></p>`
+      : '';
+    box.innerHTML = `
+      <div>
+        <p class="font-semibold text-sm text-slate-900 leading-relaxed">Câu ${qIdx + 1}: <span class="font-medium">${formattedSentence}</span></p>
+        ${hintHtml}
+      </div>`;
     const opts = document.createElement('div');
     opts.className = 'grid grid-cols-1 sm:grid-cols-2 gap-2';
     item.options.forEach((opt, oIdx) => {
